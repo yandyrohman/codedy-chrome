@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Codedy Browser</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/48.png" width="28" height="28" alt="">
+    <div class="title">
+      <h1>Codedy Browser</h1>
+      <p id="hub" class="hub">Connecting…</p>
+    </div>
+    <label class="switch" title="Refuse every call until you switch it back on">
+      <input type="checkbox" id="pause">
+      <span>Pause</span>
+    </label>
+  </header>
+
+  <section>
+    <h2>Using this browser</h2>
+    <ul id="agents" class="agents"></ul>
+    <div id="agents-empty" class="empty" hidden></div>
+  </section>
+
+  <section>
+    <div class="row">
+      <h2>Activity</h2>
+      <button id="clear" class="link" type="button">Clear</button>
+    </div>
+    <ol id="activity" class="activity"></ol>
+    <p id="activity-empty" class="empty" hidden>Calls from agents show up here.</p>
+  </section>
+
+  <template id="agent-tpl">
+    <li class="agent">
+      <div class="who">
+        <span class="cli"></span>
+        <span class="name"></span>
+        <span class="email"></span>
+      </div>
+      <div class="where"></div>
+      <div class="state"></div>
+      <div class="actions">
+        <button type="button" data-act="show">Show tab</button>
+        <button type="button" data-act="block">Block</button>
+        <button type="button" data-act="disconnect">Disconnect</button>
+      </div>
+    </li>
+  </template>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Codedy Browser: lets the AI CLIs that Codedy runs (Claude Code, Codex, Antigravity,
+OpenCode) drive the desktop user's Chrome through the Codedy Browser extension.
+
+    codedy-browser mcp                 MCP server on stdio (what the CLIs start)
+    codedy-browser hub                 the hub between agents and the extension
+    codedy-browser call TOOL [JSON|key=value ...]   call one tool from a shell or a skill
+    codedy-browser tools               list the tools and their arguments
+    codedy-browser status              is the extension connected, which agents are
+
+Every agent connects to one hub over a Unix socket that only root (Codedy's CLIs) can open.
+The extension connects to the same hub over a WebSocket on 127.0.0.1; the hub accepts only
+the extension's own origin. Each agent tells the hub who it is (CLI, Codedy account, folder),
+so the extension shows which account is calling and keeps each agent's tabs in its own group.
+"""
+
+import asyncio
+import base64
+import fcntl
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = '0.1.0'
+EXTENSION_ID = 'gnaommgfnlpogbjojpdmbfcmaegjdimo'
+PORT = int(os.environ.get('CODEDY_BROWSER_PORT') or 47321)
+RUN_DIR = '/run/codedy-browser' if os.geteuid() == 0 else f'/run/user/{os.geteuid()}/codedy-browser'
+SOCK = os.environ.get('CODEDY_BROWSER_SOCK') or os.path.join(RUN_DIR, 'hub.sock')
+RUN_DIR = os.path.dirname(SOCK)
+LOG = os.path.join(RUN_DIR, 'hub.log')
+SHOTS = '/tmp/codedy-browser'
+ACCOUNTS_DIR = '/root/.codedy/accounts'
+STATUS_FILE = '/run/codedy/status.json'
+CALL_TIMEOUT = 120
+EXT_WAIT = 35
+
+CLI_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'gemini': 'Antigravity',
+             'opencode': 'OpenCode'}
+# Process names that tell which CLI started us
+CLI_PROCS = {'claude': 'claude', 'codex': 'codex', 'agy': 'gemini', 'antigravity': 'gemini',
+             'opencode': 'opencode'}
+# Where each CLI's account folder shows up in its environment
+ACCOUNT_VARS = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'gemini': 'HOME',
+                'opencode': 'XDG_DATA_HOME'}
+
+
+# ---- tools: one list for MCP, the CLI and the skill ----
+
+def _ref(extra=None, required=('ref',)):
+    props = {'ref': {'type': 'string', 'description': 'Element ref from snapshot, e.g. "e12"'},
+             'selector': {'type': 'string', 'description': 'CSS selector, instead of ref'}}
+    props.update(extra or {})
+    return {'type': 'object', 'properties': props}
+
+
+TOOLS = [
+    ('tabs', 'List the open Chrome tabs (id, title, URL) and which agent uses each one. '
+             'Your current tab is marked.', {'type': 'object', 'properties': {}}),
+    ('tab_open', 'Open a new tab in your own tab group and make it your current tab.',
+     {'type': 'object', 'properties': {'url': {'type': 'string'}}}),
+    ('tab_select', 'Make an existing tab (from `tabs`) your current tab, e.g. a page the user '
+                   'already has open.',
+     {'type': 'object', 'properties': {'tabId': {'type': 'integer'}}, 'required': ['tabId']}),
+    ('tab_close', 'Close a tab (default: your current tab).',
+     {'type': 'object', 'properties': {'tabId': {'type': 'integer'}}}),
+    ('navigate', 'Go to a URL in your current tab (opens one if you have none) and wait for it '
+                 'to load.',
+     {'type': 'object', 'properties': {'url': {'type': 'string'}}, 'required': ['url']}),
+    ('back', 'Go back in history.', {'type': 'object', 'properties': {}}),
+    ('forward', 'Go forward in history.', {'type': 'object', 'properties': {}}),
+    ('reload', 'Reload the current tab.', {'type': 'object', 'properties': {}}),
+    ('snapshot', 'Read the page as text: headings, text and every interactive element with a '
+                 'ref (e.g. [ref=e12]) to use with click/type/hover/select. Take a new snapshot '
+                 'after the page changes.',
+     {'type': 'object', 'properties': {
+         'max_chars': {'type': 'integer', 'description': 'Cut the result here (default 40000)'}}}),
+    ('click', 'Click an element (real mouse events).',
+     _ref({'double': {'type': 'boolean'},
+           'button': {'type': 'string', 'enum': ['left', 'right', 'middle']}})),
+    ('type', 'Type text into an input, textarea or editable element. Clears it first unless '
+             'clear is false; submit presses Enter afterwards.',
+     _ref({'text': {'type': 'string'}, 'submit': {'type': 'boolean'},
+           'clear': {'type': 'boolean'}})),
+    ('press', 'Press a key or combination on the focused element: Enter, Tab, Escape, '
+              'ArrowDown, Backspace, Control+a, Shift+Tab ...',
+     {'type': 'object', 'properties': {'key': {'type': 'string'}}, 'required': ['key']}),
+    ('hover', 'Move the mouse over an element.', _ref()),
+    ('select', 'Choose options of a <select> by value or visible text.',
+     _ref({'values': {'type': 'array', 'items': {'type': 'string'}}})),
+    ('scroll', 'Scroll the page (dy pixels, positive = down) or scroll an element into view.',
+     _ref({'dy': {'type': 'integer'}})),
+    ('screenshot', 'Screenshot of your current tab (PNG).',
+     {'type': 'object', 'properties': {'full_page': {'type': 'boolean'}}}),
+    ('text', 'Visible text of the page or of one element.', _ref()),
+    ('evaluate', 'Run a JavaScript expression in the page and return its JSON value '
+                 '(await is allowed).',
+     {'type': 'object', 'properties': {'expression': {'type': 'string'}},
+      'required': ['expression']}),
+    ('wait', 'Wait for some seconds, or until a text appears on the page (max 30 s).',
+     {'type': 'object', 'properties': {'seconds': {'type': 'number'},
+                                       'text': {'type': 'string'}}}),
+    ('console', 'Console messages and page errors of your current tab since you started using '
+                'it.', {'type': 'object', 'properties': {'clear': {'type': 'boolean'}}}),
+]
+TOOL_NAMES = {t[0] for t in TOOLS}
+
+
+# ---- who is calling ----
+
+def read_proc(pid, name):
+    try:
+        with open(f'/proc/{pid}/{name}', 'rb') as f:
+            return f.read()
+    except OSError:
+        return b''
+
+
+def proc_env(pid):
+    out = {}
+    for item in read_proc(pid, 'environ').split(b'\0'):
+        if b'=' in item:
+            k, v = item.split(b'=', 1)
+            out[k.decode(errors='replace')] = v.decode(errors='replace')
+    return out
+
+
+def parent(pid):
+    stat = read_proc(pid, 'stat').decode(errors='replace')
+    try:
+        return int(stat[stat.rindex(')') + 2:].split()[1])
+    except (ValueError, IndexError):
+        return 0
+
+
+def find_cli():
+    """Walk up the process tree to the CLI that started us: (cli id, pid)."""
+    pid = os.getppid()
+    for _ in range(12):
+        if pid <= 1:
+            break
+        names = [read_proc(pid, 'comm').decode(errors='replace').strip()]
+        argv = read_proc(pid, 'cmdline').split(b'\0')
+        names += [os.path.basename(a.decode(errors='replace')) for a in argv[:2]]
+        for n in names:
+            n = re.sub(r'\.(exe|js|mjs|cjs)$', '', n.lower())
+            for proc, cli in CLI_PROCS.items():
+                if n == proc or n.startswith(proc + '-'):
+                    return cli, pid
+        pid = parent(pid)
+    return None, 0
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def identity(client=''):
+    cli = os.environ.get('CODEDY_CLI') or ''
+    account = os.environ.get('CODEDY_ACCOUNT') or ''
+    found, cli_pid = find_cli()
+    cli = cli or found or ''
+    env = proc_env(cli_pid) if cli_pid else {}
+    env = {**env, **{k: v for k, v in os.environ.items() if k.startswith('CODEDY_')}}
+    cli = env.get('CODEDY_CLI') or cli
+    account = env.get('CODEDY_ACCOUNT') or account
+    if cli and not account:
+        var = env.get(ACCOUNT_VARS.get(cli, ''), '') or os.environ.get(ACCOUNT_VARS.get(cli, ''), '')
+        m = re.match(re.escape(ACCOUNTS_DIR) + r'/[a-z]+/([0-9a-f]{6})(/|$)', var)
+        account = m.group(1) if m else 'default'
+    name = env.get('CODEDY_ACCOUNT_NAME') or ''
+    email = ''
+    status = load_json(STATUS_FILE) or {}
+    for acc in ((status.get('clis') or {}).get(cli) or {}).get('accounts') or []:
+        if acc.get('id') == account:
+            email = acc.get('email') or acc.get('name') or ''
+    user = env.get('CODEDY_USER') or os.environ.get('CODEDY_USER') or 'yandi'
+    labels = (load_json(f'/home/{user}/.config/codedy/accounts.json') or {}).get('labels') or {}
+    name = name or labels.get(f'{cli}/{account}') or email
+    try:
+        cwd = os.readlink(f'/proc/{cli_pid}/cwd') if cli_pid else os.getcwd()
+    except OSError:
+        cwd = os.getcwd()
+    return {
+        'cli': cli or 'unknown',
+        'cli_name': CLI_NAMES.get(cli, client or 'Unknown agent'),
+        'account': account or '',
+        'name': name or ('Default account' if account == 'default' else account),
+        'email': email,
+        'cwd': cwd,
+        'pid': cli_pid or os.getppid(),
+        'client': client,
+        # MCP and shell calls from the same CLI process share their tabs through this key
+        'key': f'{cli or "unknown"}:{account}:{cli_pid or os.getppid()}',
+    }
+
+
+# ---- talking to the hub (agent side) ----
+
+def spawn_hub():
+    os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+    log = open(LOG, 'ab')
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), 'hub'], stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=log, start_new_session=True, close_fds=True)
+
+
+class HubClient:
+    """Line-delimited JSON over the hub's Unix socket. Thread-safe calls."""
+
+    def __init__(self, ident):
+        self.ident = ident
+        self.sock = None
+        self.file = None
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.next_id = 1
+
+    def connect(self, spawn=True):
+        for attempt in range(30):
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(SOCK)
+                break
+            except OSError:
+                s.close()
+                if attempt == 0 and spawn:
+                    spawn_hub()
+                if not spawn:
+                    raise
+                time.sleep(0.1)
+        else:
+            raise RuntimeError('Could not start the Codedy Browser hub (see ' + LOG + ').')
+        self.sock = s
+        self.file = s.makefile('rwb', buffering=0)
+        self._send({'type': 'hello', 'agent': self.ident, 'version': VERSION})
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _send(self, msg):
+        self.file.write((json.dumps(msg) + '\n').encode())
+
+    def _reader(self):
+        file = self.file
+        try:
+            for line in file:
+                msg = json.loads(line)
+                waiter = self.pending.pop(msg.get('id'), None)
+                if waiter:
+                    waiter[1] = msg
+                    waiter[0].set()
+        except (OSError, ValueError):
+            pass
+        with self.lock:
+            if self.file is file:
+                self.sock = self.file = None
+        for waiter in list(self.pending.values()):
+            waiter[1] = {'ok': False, 'error': 'Lost the connection to the Codedy Browser hub.'}
+            waiter[0].set()
+        self.pending.clear()
+
+    def ensure(self):
+        with self.lock:
+            if self.file is None:
+                self.connect()
+
+    def request(self, msg, timeout=CALL_TIMEOUT + EXT_WAIT + 10):
+        with self.lock:
+            if self.file is None:
+                self.connect()
+            rid = self.next_id
+            self.next_id += 1
+            waiter = [threading.Event(), None]
+            self.pending[rid] = waiter
+            self._send({**msg, 'id': rid})
+        if not waiter[0].wait(timeout):
+            self.pending.pop(rid, None)
+            return {'ok': False, 'error': 'The browser did not answer in time.'}
+        return waiter[1]
+
+    def call(self, tool, args):
+        return self.request({'type': 'call', 'tool': tool, 'args': args or {}})
+
+
+# ---- MCP server on stdio ----
+
+def mcp_main():
+    out_lock = threading.Lock()
+
+    def send(msg):
+        data = json.dumps(msg, ensure_ascii=False) + '\n'
+        with out_lock:
+            sys.stdout.write(data)
+            sys.stdout.flush()
+
+    client = None
+
+    def get_client(info=''):
+        nonlocal client
+        if client is None:
+            client = HubClient(identity(info))
+        return client
+
+    def handle_call(rid, params):
+        name = params.get('name')
+        if name not in TOOL_NAMES:
+            send({'jsonrpc': '2.0', 'id': rid,
+                  'error': {'code': -32602, 'message': f'Unknown tool: {name}'}})
+            return
+        try:
+            res = get_client().call(name, params.get('arguments') or {})
+        except Exception as e:  # noqa: BLE001
+            res = {'ok': False, 'error': str(e)}
+        if res.get('ok'):
+            content = res.get('content') or [{'type': 'text', 'text': 'Done.'}]
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {'content': content}})
+        else:
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {
+                'content': [{'type': 'text', 'text': res.get('error') or 'Failed.'}],
+                'isError': True}})
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        method, rid = msg.get('method'), msg.get('id')
+        params = msg.get('params') or {}
+        if method == 'initialize':
+            info = (params.get('clientInfo') or {}).get('name') or ''
+            c = get_client(info)
+            # Show up in the extension right away, not only on the first call
+            threading.Thread(target=_try, args=(c.ensure,), daemon=True).start()
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {
+                'protocolVersion': params.get('protocolVersion') or '2025-06-18',
+                'capabilities': {'tools': {}},
+                'serverInfo': {'name': 'codedy-browser', 'version': VERSION},
+                'instructions': ('Controls the user\'s real Chrome through the Codedy Browser '
+                                 'extension. Start with `snapshot` (or `navigate`), then act on '
+                                 'elements by their ref. Your tabs are grouped under your '
+                                 'account name; use `tabs` + `tab_select` to work in a tab the '
+                                 'user already has open.')}})
+        elif method == 'tools/list':
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': [
+                {'name': n, 'description': d, 'inputSchema': s} for n, d, s in TOOLS]}})
+        elif method == 'tools/call':
+            threading.Thread(target=handle_call, args=(rid, params), daemon=True).start()
+        elif method == 'ping':
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {}})
+        elif rid is not None and method:
+            send({'jsonrpc': '2.0', 'id': rid,
+                  'error': {'code': -32601, 'message': f'Method not found: {method}'}})
+
+
+def _try(fn):
+    try:
+        fn()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---- the hub ----
+
+class Hub:
+    def __init__(self):
+        self.ext = None          # the extension's WebSocket
+        self.ext_info = {}
+        self.agents = {}         # session id -> {'info', 'writer'}
+        self.waiting = {}        # call id -> future
+        self.next_call = 1
+        self.next_session = 1
+        self.ext_ready = asyncio.Event()
+
+    def sessions(self):
+        return [{**a['info'], 'session': sid, 'since': a['since']}
+                for sid, a in self.agents.items()]
+
+    async def to_ext(self, msg):
+        if self.ext is not None:
+            try:
+                await self.ext.send(json.dumps(msg))
+            except Exception:  # noqa: BLE001
+                pass
+
+    # agents (Unix socket)
+    async def agent_conn(self, reader, writer):
+        sid = None
+        try:
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                kind = msg.get('type')
+                if kind == 'hello' and sid is None:
+                    sid = f's{self.next_session}'
+                    self.next_session += 1
+                    self.agents[sid] = {'info': msg.get('agent') or {}, 'writer': writer,
+                                        'since': time.time()}
+                    await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
+                elif kind == 'status':
+                    await self.reply(writer, {'id': msg.get('id'), 'ok': True, 'status': {
+                        'extension': self.ext is not None, 'extension_info': self.ext_info,
+                        'sessions': self.sessions(), 'port': PORT, 'version': VERSION}})
+                elif kind == 'call' and sid:
+                    asyncio.create_task(self.forward(sid, writer, msg))
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            if sid:
+                self.agents.pop(sid, None)
+                await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
+            writer.close()
+
+    async def reply(self, writer, msg):
+        try:
+            writer.write((json.dumps(msg) + '\n').encode())
+            await writer.drain()
+        except (ConnectionError, RuntimeError):
+            pass
+
+    async def forward(self, sid, writer, msg):
+        rid = msg.get('id')
+        if self.ext is None:
+            # Chrome's service worker may be asleep: it checks for the hub every 30 s
+            try:
+                await asyncio.wait_for(self.ext_ready.wait(), EXT_WAIT)
+            except asyncio.TimeoutError:
+                pass
+        if self.ext is None:
+            await self.reply(writer, {'id': rid, 'ok': False, 'error': (
+                'The Codedy Browser extension is not connected. Ask the user to open Chrome '
+                'and check that the Codedy Browser extension is installed and switched on.')})
+            return
+        cid = self.next_call
+        self.next_call += 1
+        fut = asyncio.get_running_loop().create_future()
+        self.waiting[cid] = fut
+        await self.to_ext({'type': 'call', 'id': cid, 'session': sid,
+                           'tool': msg.get('tool'), 'args': msg.get('args') or {}})
+        try:
+            res = await asyncio.wait_for(fut, CALL_TIMEOUT)
+        except asyncio.TimeoutError:
+            res = {'ok': False, 'error': 'The browser did not answer in time.'}
+        finally:
+            self.waiting.pop(cid, None)
+        await self.reply(writer, {'id': rid, 'ok': bool(res.get('ok')),
+                                  'content': res.get('content'), 'error': res.get('error')})
+
+    # extension (WebSocket)
+    async def ext_conn(self, ws):
+        old, self.ext = self.ext, ws
+        self.ext_ready.set()
+        if old is not None:
+            await old.close(4000, 'Another Codedy Browser connected')
+        await ws.send(json.dumps({'type': 'welcome', 'version': VERSION,
+                                  'sessions': self.sessions()}))
+        try:
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                kind = msg.get('type')
+                if kind == 'result':
+                    fut = self.waiting.get(msg.get('id'))
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+                elif kind == 'hello':
+                    self.ext_info = msg.get('info') or {}
+                elif kind == 'disconnect':
+                    agent = self.agents.get(msg.get('session'))
+                    if agent:
+                        agent['writer'].close()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if self.ext is ws:
+                self.ext = None
+                self.ext_ready.clear()
+                for fut in self.waiting.values():
+                    if not fut.done():
+                        fut.set_result({'ok': False, 'error': 'The extension disconnected.'})
+
+    async def keepalive(self):
+        # Messages keep the extension's service worker alive
+        while True:
+            await asyncio.sleep(20)
+            await self.to_ext({'type': 'ping', 't': time.time()})
+
+
+async def hub_run():
+    from websockets.asyncio.server import serve
+    from websockets.http11 import Response
+    from websockets.datastructures import Headers
+
+    hub = Hub()
+    allowed = {f'chrome-extension://{EXTENSION_ID}'}
+    extra = os.environ.get('CODEDY_BROWSER_ORIGINS')
+    if extra:
+        allowed |= set(extra.split(','))
+
+    def check_origin(conn, request):
+        if request.headers.get('Origin') not in allowed:
+            return Response(403, 'Forbidden', Headers(), b'Only the Codedy Browser extension.\n')
+        return None
+
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    old = os.umask(0o077)
+    server = await asyncio.start_unix_server(hub.agent_conn, path=SOCK)
+    os.umask(old)
+    os.chmod(SOCK, 0o600)
+    async with serve(hub.ext_conn, '127.0.0.1', PORT, process_request=check_origin,
+                     max_size=64 * 1024 * 1024, ping_interval=None):
+        asyncio.create_task(hub.keepalive())
+        print(f'{time.ctime()} hub {VERSION} on {SOCK} and ws://127.0.0.1:{PORT}', flush=True)
+        async with server:
+            await server.serve_forever()
+
+
+def hub_main():
+    os.makedirs(RUN_DIR, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(RUN_DIR, 'hub.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print('Another hub is running.', file=sys.stderr)
+        return 0
+    try:
+        asyncio.run(hub_run())
+    except OSError as e:
+        print(f'{time.ctime()} hub could not start: {e}', file=sys.stderr, flush=True)
+        return 1
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+# ---- command line (used by the skill) ----
+
+def parse_args(rest):
+    if not rest:
+        return {}
+    if len(rest) == 1 and rest[0].lstrip().startswith('{'):
+        return json.loads(rest[0])
+    args = {}
+    for item in rest:
+        if '=' not in item:
+            raise SystemExit(f'Arguments are JSON or key=value, got: {item}')
+        k, v = item.split('=', 1)
+        try:
+            args[k] = json.loads(v) if v[:1] in '[{"' or v in ('true', 'false') \
+                or re.fullmatch(r'-?\d+(\.\d+)?', v) else v
+        except ValueError:
+            args[k] = v
+    return args
+
+
+def print_content(content):
+    for item in content or []:
+        if item.get('type') == 'text':
+            print(item.get('text', ''))
+        elif item.get('type') == 'image':
+            os.makedirs(SHOTS, exist_ok=True)
+            ext = 'jpg' if 'jpeg' in item.get('mimeType', '') else 'png'
+            path = os.path.join(SHOTS, f'shot-{int(time.time() * 1000)}.{ext}')
+            with open(path, 'wb') as f:
+                f.write(base64.b64decode(item.get('data', '')))
+            print(f'Screenshot saved: {path}')
+
+
+def cli_call(rest):
+    if not rest:
+        raise SystemExit('usage: codedy-browser call TOOL [JSON | key=value ...]')
+    tool, args = rest[0], parse_args(rest[1:])
+    if tool not in TOOL_NAMES:
+        raise SystemExit(f'Unknown tool {tool}. Tools: {", ".join(sorted(TOOL_NAMES))}')
+    res = HubClient(identity('shell')).call(tool, args)
+    if not res.get('ok'):
+        print(res.get('error') or 'Failed.', file=sys.stderr)
+        return 1
+    print_content(res.get('content'))
+    return 0
+
+
+def cli_status():
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(SOCK)
+        f = s.makefile('rwb', buffering=0)
+        f.write(b'{"type":"status","id":1}\n')
+        st = json.loads(f.readline())['status']
+    except (OSError, ValueError, KeyError):
+        print('Hub: not running (it starts with the first agent).')
+        return 1
+    print(f'Hub: running {st["version"]}, ws://127.0.0.1:{st["port"]}')
+    print('Extension: ' + ('connected' if st['extension'] else 'not connected'))
+    for a in st['sessions']:
+        print(f'  {a["session"]}: {a.get("cli_name")} · {a.get("name")} · {a.get("cwd")}')
+    return 0
+
+
+def cli_tools():
+    for name, desc, schema in TOOLS:
+        props = schema.get('properties') or {}
+        req = set(schema.get('required') or [])
+        args = ' '.join(f'{k}{"" if k in req else "?"}' for k in props)
+        print(f'{name} {args}'.rstrip())
+        print(f'    {desc}')
+    return 0
+
+
+def main(argv):
+    cmd = argv[0] if argv else ''
+    if cmd == 'mcp':
+        mcp_main()
+        return 0
+    if cmd == 'hub':
+        return hub_main()
+    if cmd == 'call':
+        return cli_call(argv[1:])
+    if cmd == 'status':
+        return cli_status()
+    if cmd == 'tools':
+        return cli_tools()
+    if cmd == 'whoami':
+        print(json.dumps(identity('shell'), indent=1))
+        return 0
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]) or 0)
