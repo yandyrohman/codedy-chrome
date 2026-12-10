@@ -290,7 +290,7 @@ export function showFrame(args) {
 // The agent's pointer: glides to (x, y), then shows a click ripple if asked.
 // Resolves once it has arrived, so the real click lands after the pointer does.
 export function moveCursor(args) {
-  const { x, y, color, colors, label, click } = args;
+  const { x, y, color, label, click } = args;
   let host = document.getElementById('codedy-browser-cursor');
   if (!host) {
     host = document.createElement('div');
@@ -331,8 +331,7 @@ export function moveCursor(args) {
   host.style.setProperty('--c', color);
   const tag = root.querySelector('.tag');
   tag.textContent = label || '';
-  tag.style.background = colors && colors.length > 1
-    ? `linear-gradient(100deg,${colors.slice(0, 3).join(',')})` : color;
+  tag.style.background = color;
   tag.style.display = label ? '' : 'none';
   cur.classList.remove('hide');
   cur.style.transform = `translate(${x}px,${y}px)`;

@@ -17,7 +17,7 @@ the browser right now.
   group gets "(done)" and the tabs stay open.
 - **Frame and pointer**: while an agent acts in a tab, the tab gets a glowing frame in the
   CLI's gradient (Claude coral, Codex blue, Antigravity Gemini blue-violet-rose, OpenCode green)
-  that drifts slowly around the edge while its glow breathes. A pointer labelled "Codedy Claude"
+  that drifts slowly around the edge while its glow breathes. A pointer with a solid label "Codedy Claude"
   (or Codex, Antigravity, OpenCode) glides to each element before it is clicked, hovered or
   typed into, with a ripple on click. Both fade after 8 quiet seconds and are left out of
   screenshots.

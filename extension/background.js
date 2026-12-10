@@ -376,7 +376,7 @@ async function pill(tabId, info) {
 // Glide the agent's pointer to (x, y) before the real mouse event, so the user sees where it acts
 async function pointTo(tabId, info, p, click = false) {
   await evaluate(tabId, page.moveCursor, {
-    x: p.x, y: p.y, click, color: styleOf(info.cli).color, colors: styleOf(info.cli).colors,
+    x: p.x, y: p.y, click, color: styleOf(info.cli).color,
     label: `Codedy ${styleOf(info.cli).short}`,
   }).catch(() => {});
 }
