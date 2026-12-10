@@ -149,12 +149,16 @@ async function onHubMessage(msg) {
   } else if (msg.type === 'call') {
     const res = await runCall(msg);
     send({ type: 'result', id: msg.id, ...res });
+  } else if (msg.type === 'idle') {
+    // The agent's prompt is done (its CLI's end-of-turn hook ran `codedy-browser done`)
+    await hideOverlay(msg.key);
   } else if (msg.type === 'ping') {
     send({ type: 'pong', t: msg.t });
   }
 }
 
 function endSession(sid) {
+  hideOverlay(sid);
   const a = agents[sid];
   delete agents[sid];
   if (a?.groupId != null) {
@@ -196,6 +200,7 @@ async function runCall({ session, tool, args }) {
   } finally {
     entry.ms = Date.now() - started;
     a.busy = null;
+    showOverlay(sid, info).catch(() => {});
     a.last = { tool, summary: entry.summary, t: Date.now(), ok: entry.ok };
     changed();
   }
@@ -307,8 +312,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   attached.delete(tabId);
+  cursorAt.delete(tabId);
   consoles.delete(tabId);
-  for (const a of Object.values(agents)) if (a.tabId === tabId) a.tabId = null;
+  for (const a of Object.values(agents)) {
+    if (a.tabId === tabId) a.tabId = null;
+    if (a.shownTab === tabId) a.shownTab = null;
+  }
   changed();
 });
 
@@ -329,6 +338,7 @@ async function attach(tabId) {
   attached.add(tabId);
   consoles.set(tabId, consoles.get(tabId) || []);
   await cdp(tabId, 'Runtime.enable').catch(() => {});
+  await cdp(tabId, 'Page.enable').catch(() => {});
 }
 
 function cdp(tabId, method, params = {}) {
@@ -338,6 +348,7 @@ function cdp(tabId, method, params = {}) {
 chrome.debugger.onDetach.addListener(({ tabId }) => { attached.delete(tabId); });
 
 chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
+  if (method === 'Page.domContentEventFired') redrawOverlay(tabId);
   const list = consoles.get(tabId);
   if (!list) return;
   if (method === 'Runtime.consoleAPICalled') {
@@ -375,11 +386,69 @@ async function pill(tabId, info) {
 
 // Glide the agent's pointer to (x, y) before the real mouse event, so the user sees where it acts
 async function pointTo(tabId, info, p, click = false) {
+  cursorAt.set(tabId, { x: p.x, y: p.y });
   await evaluate(tabId, page.moveCursor, {
     x: p.x, y: p.y, click, color: styleOf(info.cli).color,
     label: `Codedy ${styleOf(info.cli).short}`,
   }).catch(() => {});
 }
+
+// ---- the frame and pointer stay on from the agent's first call until its prompt is done ----
+// Claude Code and Codex say when a prompt is done (install.sh adds their hooks); for other CLIs,
+// or an interrupted prompt, they go after IDLE_MS without a call.
+const IDLE_MS = 5 * 60000;
+const idleTimers = new Map();   // agent key -> timer
+const cursorAt = new Map();     // tab id -> the pointer's last position
+
+async function drawOverlay(tabId, cli) {
+  if (!attached.has(tabId)) return;
+  const st = styleOf(cli);
+  await evaluate(tabId, page.showFrame, { colors: st.colors }).catch(() => {});
+  let p = cursorAt.get(tabId);
+  if (!p) {
+    p = await evaluate(tabId, () => ({ x: innerWidth / 2, y: innerHeight / 2 })).catch(() => null);
+    if (p) cursorAt.set(tabId, p);
+  }
+  if (p) {
+    await evaluate(tabId, page.moveCursor, {
+      x: p.x, y: p.y, instant: true, color: st.color, label: `Codedy ${st.short}`,
+    }).catch(() => {});
+  }
+}
+
+async function showOverlay(sid, info) {
+  const a = agents[sid];
+  if (!a || a.tabId == null) return;
+  clearTimeout(idleTimers.get(sid));
+  idleTimers.set(sid, setTimeout(() => hideOverlay(sid), IDLE_MS));
+  if (a.shownTab != null && a.shownTab !== a.tabId) {
+    await evaluate(a.shownTab, page.hideOverlay).catch(() => {});
+  }
+  a.shownTab = a.tabId;
+  a.cli = info.cli;
+  await drawOverlay(a.tabId, info.cli);
+}
+
+async function hideOverlay(sid) {
+  clearTimeout(idleTimers.get(sid));
+  idleTimers.delete(sid);
+  const a = agents[sid];
+  if (!a || a.shownTab == null) return;
+  const tabId = a.shownTab;
+  a.shownTab = null;
+  if (attached.has(tabId)) await evaluate(tabId, page.hideOverlay).catch(() => {});
+}
+
+// A new page in a tab an agent is working in: put the frame and pointer back
+function redrawOverlay(tabId) {
+  for (const a of Object.values(agents)) {
+    if (a.shownTab === tabId) drawOverlay(tabId, a.cli).catch(() => {});
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === 'complete') redrawOverlay(tabId);
+});
 
 async function pageLine(tabId) {
   const t = await chrome.tabs.get(tabId);

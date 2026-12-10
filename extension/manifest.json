@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Codedy Browser",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Lets the AI CLIs you run in Codedy (Claude Code, Codex, Antigravity, OpenCode) use this browser, and shows which account is using it.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvpsXCVBTSdor2Dxhe10K7YdHMagRY0Y9KGbeIv45Rt3VxRbP1xIh+dv8YukwdYmXOh0sba8ObSSBvS/s7dNHcintratVfo3iQNav2+XJg3yQNdQuzSVHJHVJ+gVQJiZZmF55b7bI2Zril8LNwGeuxHFHVBGyrWdHKIpMSdG5RJ9WCiWlw0L6Pm8zAQPvkrqWIlEsgeLEC6H1IDFE5KUE5BhgIbmpxV0fZw68ifxyLThKgmiCwViLyKk6qgXyRESV2LWjoq7zsTOCeDaEn4i2Dhn7H8sO7RtzUocBGfJFnAx2mecHW08b1+P4Z7LzJ4xzlq66o040/n3lMmKEUfXNhwIDAQAB",
   "minimum_chrome_version": "116",

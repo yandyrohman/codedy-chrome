@@ -240,8 +240,8 @@ export function hasText(text) {
 }
 
 // A glowing frame around the viewport while an agent works in the tab: the CLI's colours
-// drift slowly around the edge and the glow breathes in and out. It fades after a few quiet
-// seconds and comes back with the next action.
+// drift slowly around the edge and the glow breathes in and out. It stays until the agent's
+// prompt is done (the extension calls hideOverlay); the timer here only catches a lost extension.
 export function showFrame(args) {
   const { colors } = args;
   let host = document.getElementById('codedy-browser-frame');
@@ -283,14 +283,14 @@ export function showFrame(args) {
   const wrap = host.shadowRoot.querySelector('.wrap');
   requestAnimationFrame(() => wrap.classList.add('on'));
   clearTimeout(window.__cdyFrameTimer);
-  window.__cdyFrameTimer = setTimeout(() => wrap.classList.remove('on'), 8000);
+  window.__cdyFrameTimer = setTimeout(() => wrap.classList.remove('on'), 6 * 60000);
   return true;
 }
 
 // The agent's pointer: glides to (x, y), then shows a click ripple if asked.
 // Resolves once it has arrived, so the real click lands after the pointer does.
 export function moveCursor(args) {
-  const { x, y, color, label, click } = args;
+  const { x, y, color, label, click, instant } = args;
   let host = document.getElementById('codedy-browser-cursor');
   if (!host) {
     host = document.createElement('div');
@@ -320,7 +320,7 @@ export function moveCursor(args) {
       <span class="tag"></span>`;
     root.append(style, cur);
     (document.body || document.documentElement).appendChild(host);
-    const start = window.__cdyCursorAt || { x: innerWidth / 2, y: innerHeight / 2 };
+    const start = instant ? { x, y } : window.__cdyCursorAt || { x: innerWidth / 2, y: innerHeight / 2 };
     cur.style.transition = 'none';
     cur.style.transform = `translate(${start.x}px,${start.y}px)`;
     cur.getBoundingClientRect();
@@ -337,7 +337,8 @@ export function moveCursor(args) {
   cur.style.transform = `translate(${x}px,${y}px)`;
   window.__cdyCursorAt = { x, y };
   clearTimeout(window.__cdyCursorTimer);
-  window.__cdyCursorTimer = setTimeout(() => cur.classList.add('hide'), 8000);
+  window.__cdyCursorTimer = setTimeout(() => cur.classList.add('hide'), 6 * 60000);
+  if (instant) return true;
   return new Promise((resolve) => setTimeout(() => {
     if (click) {
       const r = document.createElement('div');
@@ -349,4 +350,13 @@ export function moveCursor(args) {
     }
     resolve(true);
   }, 560));
+}
+
+// The agent's prompt is done: fade the frame and the pointer out
+export function hideOverlay() {
+  clearTimeout(window.__cdyFrameTimer);
+  clearTimeout(window.__cdyCursorTimer);
+  document.getElementById('codedy-browser-frame')?.shadowRoot.querySelector('.wrap')?.classList.remove('on');
+  document.getElementById('codedy-browser-cursor')?.shadowRoot.querySelector('.cur')?.classList.add('hide');
+  return true;
 }

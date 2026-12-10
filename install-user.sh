@@ -46,6 +46,7 @@ skill_dirs() {
 if [ "$UNINSTALL" = 1 ]; then
     say "Removing Codedy Browser for $(id -un)"
     [ -n "$CLAUDE" ] && quiet "$CLAUDE" mcp remove -s user "$NAME" || true
+    [ -x "$BIN" ] && "$BIN" hooks remove --claude "$HOME/.claude/settings.json" --codex "$HOME/.codex/config.toml" || true
     [ -n "$CODEX" ] && quiet "$CODEX" mcp remove "$NAME" || true
     [ -n "$AGY" ] && quiet "$AGY" mcp remove "$NAME" || true
     [ -n "$OPENCODE" ] && echo "OpenCode has no 'mcp remove': delete \"$NAME\" from \"mcp\" in ~/.config/opencode/opencode.jsonc."
@@ -96,6 +97,12 @@ if [ -n "$OPENCODE" ]; then
     fi
 fi
 [ -z "$CLAUDE$CODEX$AGY$OPENCODE" ] && echo "  No claude, codex, agy or opencode found in PATH."
+
+say "End-of-prompt hooks"
+hook_args=()
+[ -n "$CLAUDE" ] && hook_args+=(--claude "$HOME/.claude/settings.json")
+[ -n "$CODEX" ] && hook_args+=(--codex "${CODEX_HOME:-$HOME/.codex}/config.toml")
+[ ${#hook_args[@]} -gt 0 ] && "$BIN" hooks add "${hook_args[@]}"
 
 say "Skill $NAME"
 while read -r d; do

@@ -19,8 +19,10 @@ the browser right now.
   CLI's gradient (Claude coral, Codex blue, Antigravity Gemini blue-violet-rose, OpenCode green)
   that drifts slowly around the edge while its glow breathes. A pointer with a solid label "Codedy Claude"
   (or Codex, Antigravity, OpenCode) glides to each element before it is clicked, hovered or
-  typed into, with a ripple on click. Both fade after 8 quiet seconds and are left out of
-  screenshots.
+  typed into, with a ripple on click. Both stay on, also across page loads, until the
+  agent's prompt is done: install.sh adds a Claude Code Stop hook and a Codex `notify` that
+  run `codedy-browser done`. Other CLIs, or a prompt you interrupt, lose them after 5 quiet
+  minutes. Both are left out of screenshots.
 
 ## How it works
 

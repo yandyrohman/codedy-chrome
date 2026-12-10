@@ -83,6 +83,7 @@ if [ "$UNINSTALL" = 1 ]; then
     fi
     rm -rf /etc/codedy-browser /run/codedy-browser-users
     claude_mcp remove
+    [ -x "$BIN" ] && "$BIN" hooks remove --claude /root/.claude/settings.json --codex /root/.codex/config.toml || true
     [ -n "$CODEX" ] && quiet "$CODEX" mcp remove "$NAME" || true
     [ -x "$AGY" ] && quiet "$AGY" mcp remove "$NAME" || true
     [ -n "$OPENCODE" ] && echo "OpenCode has no 'mcp remove': delete \"$NAME\" from \"mcp\" in /root/.config/opencode/opencode.jsonc."
@@ -123,6 +124,10 @@ if [ -n "$OPENCODE" ]; then
         echo "    \"mcp\": { \"$NAME\": { \"type\": \"local\", \"command\": [\"$BIN\", \"mcp\"] } }"
     fi
 fi
+
+say "End-of-prompt hooks (the tab's frame and pointer stay until a prompt is done)"
+"$BIN" hooks add --claude /root/.claude/settings.json \
+    $( [ -n "$CODEX" ] && echo --codex /root/.codex/config.toml )
 
 say "Skill codedy-browser"
 for d in "${SKILL_DIRS[@]}"; do
