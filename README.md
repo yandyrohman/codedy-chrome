@@ -42,6 +42,9 @@ the browser right now.
   browser" bar while it does.
 - An agent's MCP session and its shell calls (`codedy-browser call`, from the skill) share
   one tab and group: they are keyed by CLI + account + the CLI's process id.
+  Each shell call is its own short connection, so the hub keeps a shell-only agent listed
+  after the call ends, for as long as that CLI process is alive: its current tab, group and
+  `tab_select` carry over to the next call.
 
 ## Tools
 

@@ -129,6 +129,13 @@ def proc_env(pid):
     return out
 
 
+def pid_alive(pid):
+    try:
+        return bool(pid) and os.path.exists(f'/proc/{int(pid)}')
+    except (TypeError, ValueError):
+        return False
+
+
 def parent(pid):
     stat = read_proc(pid, 'stat').decode(errors='replace')
     try:
@@ -379,10 +386,32 @@ class Hub:
         self.next_call = 1
         self.next_session = 1
         self.ext_ready = asyncio.Event()
+        # Each `codedy-browser call` is its own short connection. So that the extension keeps
+        # the agent's tab and group between calls, a shell session stays listed after it
+        # disconnects, for as long as the CLI process that made it is alive.
+        self.lingering = {}      # session id 'linger:<key>' -> {'info', 'since'}
 
     def sessions(self):
-        return [{**a['info'], 'session': sid, 'since': a['since']}
-                for sid, a in self.agents.items()]
+        out = [{**a['info'], 'session': sid, 'since': a['since']}
+               for sid, a in self.agents.items()]
+        live = {s.get('key') for s in out}
+        out += [{**a['info'], 'session': sid, 'since': a['since'], 'lingering': True}
+                for sid, a in self.lingering.items() if a['info'].get('key') not in live]
+        return out
+
+    def linger(self, info, since):
+        key, pid = info.get('key'), info.get('pid')
+        if info.get('client') != 'shell' or not key or not pid_alive(pid):
+            return
+        if any(a['info'].get('key') == key for a in self.agents.values()):
+            return
+        self.lingering[f'linger:{key}'] = {'info': info, 'since': since}
+
+    def prune_lingering(self):
+        dead = [sid for sid, a in self.lingering.items() if not pid_alive(a['info'].get('pid'))]
+        for sid in dead:
+            del self.lingering[sid]
+        return bool(dead)
 
     async def to_ext(self, msg):
         if self.ext is not None:
@@ -407,8 +436,10 @@ class Hub:
                 if kind == 'hello' and sid is None:
                     sid = f's{self.next_session}'
                     self.next_session += 1
-                    self.agents[sid] = {'info': msg.get('agent') or {}, 'writer': writer,
-                                        'since': time.time()}
+                    info = msg.get('agent') or {}
+                    old = self.lingering.pop(f'linger:{info.get("key")}', None)
+                    self.agents[sid] = {'info': info, 'writer': writer,
+                                        'since': old['since'] if old else time.time()}
                     await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
                 elif kind == 'status':
                     await self.reply(writer, {'id': msg.get('id'), 'ok': True, 'status': {
@@ -420,7 +451,9 @@ class Hub:
             pass
         finally:
             if sid:
-                self.agents.pop(sid, None)
+                agent = self.agents.pop(sid, None)
+                if agent:
+                    self.linger(agent['info'], agent['since'])
                 await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
             writer.close()
 
@@ -484,6 +517,8 @@ class Hub:
                     agent = self.agents.get(msg.get('session'))
                     if agent:
                         agent['writer'].close()
+                    elif self.lingering.pop(msg.get('session'), None):
+                        await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
         except Exception:  # noqa: BLE001
             pass
         finally:
@@ -498,6 +533,8 @@ class Hub:
         # Messages keep the extension's service worker alive
         while True:
             await asyncio.sleep(20)
+            if self.prune_lingering():
+                await self.to_ext({'type': 'sessions', 'sessions': self.sessions()})
             await self.to_ext({'type': 'ping', 't': time.time()})
 
 
