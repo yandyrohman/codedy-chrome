@@ -60,7 +60,7 @@ the browser right now.
 ## Install
 
 ```bash
-./install.sh             # as the desktop user (uses sudo)
+./install.sh             # as the desktop user (uses sudo); see "Without Codedy" below
 ```
 
 It installs `/usr/local/bin/codedy-browser`, adds the MCP server `codedy-browser` to:
@@ -86,6 +86,45 @@ codedy-browser status      # hub, extension, connected agents
 codedy-browser whoami      # who an agent would show up as from this shell
 ./install.sh --uninstall
 ```
+
+## Without Codedy
+
+The CLIs don't have to come from Codedy. Pick the case that fits:
+
+**No Codedy on this machine.** Set it up for your own user, no root:
+
+```bash
+./install.sh --standalone          # same as ./install-user.sh
+./install.sh --standalone --uninstall
+```
+
+It puts the host in `~/.local/bin/codedy-browser`, adds the MCP server to whichever of
+`claude`, `codex`, `agy` and `opencode` are in your `PATH` (your own configs, e.g.
+`~/.claude.json`), and copies the skill into their skill folders. The hub runs as you, on a
+socket in `/run/user/<uid>/codedy-browser/`. Then load the extension as above. It needs
+Python's `websockets` 13 or newer (`sudo apt install python3-websockets` or
+`pip install --user websockets`).
+
+**Codedy is installed, and you also run CLIs yourself** (as your user, outside Codedy):
+
+```bash
+./install.sh --allow-user "$USER"
+```
+
+Codedy's hub then also listens on `/run/codedy-browser-users/<user>.sock`, owned by that user
+and readable only by them, and runs as the `codedy-browser-hub` systemd service (your own CLIs
+can't start a root process). The MCP server and skill are added to that user's CLIs too.
+Note that any program running as that user can then drive your Chrome, as Codedy's CLIs can.
+`./install.sh --uninstall` removes all of it.
+
+Don't use `--standalone` on a machine that has Codedy: both hubs want the same port
+(`127.0.0.1:47321`), so whichever starts second fails.
+
+An agent outside Codedy shows up with its signed-in email (Claude Code) or else the Unix user
+it runs as.
+
+**macOS and Windows** are not supported yet: the host reads `/proc` to tell which CLI called
+it, and the installer uses systemd. The extension itself would work in any Chrome.
 
 ## Developing
 

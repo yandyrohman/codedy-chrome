@@ -3,17 +3,36 @@
 # (all accounts) and the codedy-browser skill. The Chrome extension is loaded by hand
 # (chrome://extensions → Load unpacked → the extension/ folder).
 #
-#   ./install.sh               as the desktop user (uses sudo)
-#   ./install.sh --uninstall   remove everything again
+#   ./install.sh                      as the desktop user (uses sudo)
+#   ./install.sh --allow-user NAME    also let NAME's own CLIs (not started by Codedy) use it
+#   ./install.sh --standalone         no Codedy on this machine: set it up for you only
+#   ./install.sh --uninstall          remove everything again
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+case " $* " in
+    *" --standalone "*) exec "$HERE/install-user.sh" "$@" ;;   # no root needed
+esac
 if [ "$(id -u)" -ne 0 ]; then
     exec sudo TARGET_USER="$(id -un)" "$0" "$@"
 fi
 TARGET_USER="${TARGET_USER:-${SUDO_USER:-yandi}}"
 BIN=/usr/local/bin/codedy-browser
 NAME=codedy-browser
+USERS_FILE=/etc/codedy-browser/users
+UNIT=/etc/systemd/system/codedy-browser-hub.service
+UNINSTALL=0
+ALLOW_USERS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --uninstall) UNINSTALL=1; shift ;;
+        --allow-user)
+            [ -n "${2:-}" ] || { echo "--allow-user needs a user name" >&2; exit 2; }
+            id "$2" >/dev/null 2>&1 || { echo "No user $2" >&2; exit 2; }
+            ALLOW_USERS+=("$2"); shift 2 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+done
 export HOME=/root PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 CLAUDE=/root/.local/bin/claude
@@ -43,8 +62,26 @@ claude_mcp() {   # claude_mcp add|remove
     done < <(claude_homes)
 }
 
-if [ "${1:-}" = --uninstall ]; then
+# As user $1, run install-user.sh against the shared host
+as_user() {
+    local u="$1"; shift
+    sudo -u "$u" -H env PATH="/home/$u/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+        "$HERE/install-user.sh" --bin "$BIN" "$@"
+}
+
+if [ "$UNINSTALL" = 1 ]; then
     say "Removing Codedy Browser"
+    if [ -f "$USERS_FILE" ]; then
+        while read -r u; do
+            [ -n "$u" ] && id "$u" >/dev/null 2>&1 && as_user "$u" --uninstall || true
+        done < <(grep -v '^#' "$USERS_FILE")
+    fi
+    if [ -f "$UNIT" ]; then
+        systemctl disable --now codedy-browser-hub.service >/dev/null 2>&1 || true
+        rm -f "$UNIT"
+        systemctl daemon-reload
+    fi
+    rm -rf /etc/codedy-browser /run/codedy-browser-users
     claude_mcp remove
     [ -n "$CODEX" ] && quiet "$CODEX" mcp remove "$NAME" || true
     [ -x "$AGY" ] && quiet "$AGY" mcp remove "$NAME" || true
@@ -96,6 +133,34 @@ for d in "${SKILL_DIRS[@]}"; do
 done
 
 chown -R "$TARGET_USER:" "$HERE/extension" 2>/dev/null || true
+
+if [ ${#ALLOW_USERS[@]} -gt 0 ]; then
+    say "Own CLIs of: ${ALLOW_USERS[*]}"
+    mkdir -p "$(dirname "$USERS_FILE")"
+    touch "$USERS_FILE"
+    for u in "${ALLOW_USERS[@]}"; do
+        grep -qx "$u" "$USERS_FILE" || echo "$u" >> "$USERS_FILE"
+    done
+    # Their CLIs cannot start root's hub, so it runs as a service
+    cat > "$UNIT" <<UNIT
+[Unit]
+Description=Codedy Browser hub (between AI CLIs and the Chrome extension)
+After=network.target
+
+[Service]
+ExecStart=$BIN hub
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    pkill -f "$BIN hub" 2>/dev/null || true
+    systemctl enable codedy-browser-hub.service >/dev/null 2>&1
+    systemctl restart codedy-browser-hub.service
+    for u in "${ALLOW_USERS[@]}"; do as_user "$u"; done
+fi
 
 say "Chrome extension"
 cat <<EOF

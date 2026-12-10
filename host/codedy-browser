@@ -24,13 +24,36 @@ import socket
 import subprocess
 import sys
 import threading
+import pwd
 import time
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 EXTENSION_ID = 'gnaommgfnlpogbjojpdmbfcmaegjdimo'
 PORT = int(os.environ.get('CODEDY_BROWSER_PORT') or 47321)
-RUN_DIR = '/run/codedy-browser' if os.geteuid() == 0 else f'/run/user/{os.geteuid()}/codedy-browser'
-SOCK = os.environ.get('CODEDY_BROWSER_SOCK') or os.path.join(RUN_DIR, 'hub.sock')
+# Users whose own CLIs (not started by Codedy) may use root's hub: one name per line.
+# The hub gives each of them a socket only they can open, in SHARED_DIR.
+USERS_FILE = '/etc/codedy-browser/users'
+SHARED_DIR = '/run/codedy-browser-users'
+
+
+def _user_name():
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        return str(os.geteuid())
+
+
+def _default_sock():
+    if os.geteuid() == 0:
+        return '/run/codedy-browser/hub.sock'
+    shared = os.path.join(SHARED_DIR, _user_name() + '.sock')
+    if os.path.exists(shared):
+        return shared      # Codedy's hub serves this user (install.sh --allow-user)
+    return f'/run/user/{os.geteuid()}/codedy-browser/hub.sock'   # our own hub (--standalone)
+
+
+SOCK = os.environ.get('CODEDY_BROWSER_SOCK') or _default_sock()
+SHARED = SOCK.startswith(SHARED_DIR + '/')
 RUN_DIR = os.path.dirname(SOCK)
 LOG = os.path.join(RUN_DIR, 'hub.log')
 SHOTS = '/tmp/codedy-browser'
@@ -162,6 +185,24 @@ def find_cli():
     return None, 0
 
 
+def local_account(cli, pid, env):
+    """Name for a CLI that Codedy did not start: its signed-in email if we can read it,
+    else the Unix user it runs as."""
+    try:
+        uid = os.stat(f'/proc/{pid}').st_uid if pid else os.getuid()
+        home = pwd.getpwuid(uid).pw_dir
+        user = pwd.getpwuid(uid).pw_name
+    except (OSError, KeyError):
+        return ''
+    if cli == 'claude':
+        conf = env.get('CLAUDE_CONFIG_DIR')
+        for path in ([os.path.join(conf, '.claude.json')] if conf else []) + [os.path.join(home, '.claude.json')]:
+            email = ((load_json(path) or {}).get('oauthAccount') or {}).get('emailAddress')
+            if email:
+                return email
+    return user
+
+
 def load_json(path):
     try:
         with open(path) as f:
@@ -191,7 +232,7 @@ def identity(client=''):
             email = acc.get('email') or acc.get('name') or ''
     user = env.get('CODEDY_USER') or os.environ.get('CODEDY_USER') or 'yandi'
     labels = (load_json(f'/home/{user}/.config/codedy/accounts.json') or {}).get('labels') or {}
-    name = name or labels.get(f'{cli}/{account}') or email
+    name = name or labels.get(f'{cli}/{account}') or email or local_account(cli, cli_pid, env)
     try:
         cwd = os.readlink(f'/proc/{cli_pid}/cwd') if cli_pid else os.getcwd()
     except OSError:
@@ -238,6 +279,9 @@ class HubClient:
                 break
             except OSError:
                 s.close()
+                if SHARED:
+                    raise RuntimeError('Codedy\'s browser hub is not running. Start it with: '
+                                       'sudo systemctl start codedy-browser-hub')
                 if attempt == 0 and spawn:
                     spawn_hub()
                 if not spawn:
@@ -538,6 +582,35 @@ class Hub:
             await self.to_ext({'type': 'ping', 't': time.time()})
 
 
+async def shared_sockets(hub):
+    """A socket for each user in USERS_FILE, owned by that user, so their own CLIs can
+    reach this hub without being root."""
+    try:
+        with open(USERS_FILE) as f:
+            names = [n.strip() for n in f if n.strip() and not n.lstrip().startswith('#')]
+    except OSError:
+        return []
+    os.makedirs(SHARED_DIR, mode=0o755, exist_ok=True)
+    os.chmod(SHARED_DIR, 0o755)
+    servers = []
+    for name in names:
+        try:
+            pw = pwd.getpwnam(name)
+        except KeyError:
+            print(f'{time.ctime()} {USERS_FILE}: no user {name}', flush=True)
+            continue
+        path = os.path.join(SHARED_DIR, name + '.sock')
+        if os.path.exists(path):
+            os.unlink(path)
+        old = os.umask(0o077)
+        servers.append(await asyncio.start_unix_server(hub.agent_conn, path=path))
+        os.umask(old)
+        os.chown(path, pw.pw_uid, pw.pw_gid)
+        os.chmod(path, 0o600)
+        print(f'{time.ctime()} serving user {name} on {path}', flush=True)
+    return servers
+
+
 async def hub_run():
     from websockets.asyncio.server import serve
     from websockets.http11 import Response
@@ -560,6 +633,7 @@ async def hub_run():
     server = await asyncio.start_unix_server(hub.agent_conn, path=SOCK)
     os.umask(old)
     os.chmod(SOCK, 0o600)
+    shared = await shared_sockets(hub) if os.geteuid() == 0 else []
     async with serve(hub.ext_conn, '127.0.0.1', PORT, process_request=check_origin,
                      max_size=64 * 1024 * 1024, ping_interval=None):
         asyncio.create_task(hub.keepalive())
