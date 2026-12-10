@@ -15,11 +15,12 @@ the browser right now.
 - **Tab groups**: each agent's tabs are in a group named `Claude · you@example.com`
   (orange Claude, blue Codex, purple Antigravity, green OpenCode). When the agent quits, the
   group gets "(done)" and the tabs stay open.
-- **Frame and pointer**: while an agent acts in a tab, the tab gets a glowing gradient frame in
-  the CLI's colours, and a pointer labelled with the CLI glides to each element before it is
-  clicked, hovered or typed into (a ripple marks the click). Both fade after 8 quiet seconds.
-- **In the page**: a pill at the bottom right, "Claude Code · account: clicking e12", for 4 seconds
-  after each action. Screenshots are taken without it, the frame or the pointer.
+- **Frame and pointer**: while an agent acts in a tab, the tab gets a glowing frame in the
+  CLI's gradient (Claude coral, Codex blue, Antigravity Gemini blue-violet-rose, OpenCode green)
+  that spins around the edge and pulses on a double beat. A pointer labelled "Codedy Claude"
+  (or Codex, Antigravity, OpenCode) glides to each element before it is clicked, hovered or
+  typed into, with a ripple on click. Both fade after 8 quiet seconds and are left out of
+  screenshots.
 
 ## How it works
 

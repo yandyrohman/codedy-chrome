@@ -239,48 +239,11 @@ export function hasText(text) {
   return (document.body?.innerText || '').includes(text);
 }
 
-// The pill at the bottom right that says which agent is using the tab
-export function showPill(args) {
-  const { label, color, action } = args;
-  let host = document.getElementById('codedy-browser-pill');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'codedy-browser-pill';
-    host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:none;';
-    const root = host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = `
-      .pill{display:flex;align-items:center;gap:8px;max-width:420px;padding:8px 12px 8px 10px;
-        border-radius:999px;background:rgba(24,18,36,.92);color:#fff;
-        font:500 12px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-        box-shadow:0 4px 18px rgba(0,0,0,.35);transition:opacity .4s;opacity:1}
-      .pill.hide{opacity:0}
-      .dot{flex:none;width:9px;height:9px;border-radius:50%}
-      .who{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .act{opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`;
-    const pill = document.createElement('div');
-    pill.className = 'pill';
-    for (const c of ['dot', 'who', 'act']) {
-      const s = document.createElement('span'); s.className = c; pill.appendChild(s);
-    }
-    root.append(style, pill);
-    (document.body || document.documentElement).appendChild(host);
-  }
-  const root = host.shadowRoot;
-  const pill = root.querySelector('.pill');
-  root.querySelector('.dot').style.background = color;
-  root.querySelector('.who').textContent = label;
-  root.querySelector('.act').textContent = action;
-  pill.classList.remove('hide');
-  clearTimeout(window.__cdyPillTimer);
-  window.__cdyPillTimer = setTimeout(() => pill.classList.add('hide'), 4000);
-  return true;
-}
-
-// A glowing gradient frame around the viewport while an agent works in the tab.
-// It fades out after a few quiet seconds and comes back with the next action.
+// A glowing frame around the viewport while an agent works in the tab: the CLI's colours
+// spin around the edge and the glow pulses on a double beat. It fades after a few quiet
+// seconds and comes back with the next action.
 export function showFrame(args) {
-  const { color, glow } = args;
+  const { colors } = args;
   let host = document.getElementById('codedy-browser-frame');
   if (!host) {
     host = document.createElement('div');
@@ -290,28 +253,33 @@ export function showFrame(args) {
     const style = document.createElement('style');
     style.textContent = `
       :host{all:initial}
-      .wrap{position:fixed;inset:0;opacity:0;transition:opacity .5s ease}
+      .wrap{position:fixed;inset:0;overflow:hidden;opacity:0;transition:opacity .6s ease}
       .wrap.on{opacity:1}
-      .ring{position:absolute;inset:0;padding:3px;
-        background:linear-gradient(115deg,var(--c1),var(--c2),var(--c1),var(--c2),var(--c1));
-        background-size:300% 300%;animation:flow 6s linear infinite;
+      .ring{position:absolute;inset:0;padding:var(--w);
         -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
         -webkit-mask-composite:xor;mask-composite:exclude}
-      .glow{position:absolute;inset:0;
-        box-shadow:inset 0 0 22px 2px color-mix(in srgb,var(--c1) 55%,transparent),
-                   inset 0 0 60px 6px color-mix(in srgb,var(--c2) 22%,transparent);
-        animation:breathe 2.6s ease-in-out infinite}
-      @keyframes flow{from{background-position:0% 50%}to{background-position:300% 50%}}
-      @keyframes breathe{0%,100%{opacity:.65}50%{opacity:1}}
-      @media (prefers-reduced-motion:reduce){.ring,.glow{animation:none}}`;
+      .spin{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;
+        margin:-100vmax 0 0 -100vmax;background:var(--g);animation:spin 3.2s linear infinite}
+      .edge{--w:3px}
+      .halo{filter:blur(14px);animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite}
+      .halo .ring{--w:16px}
+      .halo .spin{animation-duration:3.2s}
+      .tint{position:absolute;inset:0;animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite;
+        box-shadow:inset 0 0 90px 10px color-mix(in srgb,var(--c1) 18%,transparent)}
+      @keyframes spin{to{transform:rotate(1turn)}}
+      @keyframes beat{0%{opacity:.35}10%{opacity:1}28%{opacity:.5}40%{opacity:.95}70%,100%{opacity:.35}}
+      @media (prefers-reduced-motion:reduce){.spin,.halo,.tint{animation:none}}`;
     const wrap = document.createElement('div');
     wrap.className = 'wrap';
-    wrap.innerHTML = '<div class="glow"></div><div class="ring"></div>';
+    wrap.innerHTML = '<div class="tint"></div>' +
+      '<div class="halo"><div class="ring"><div class="spin"></div></div></div>' +
+      '<div class="ring edge"><div class="spin"></div></div>';
     root.append(style, wrap);
     (document.body || document.documentElement).appendChild(host);
   }
-  host.style.setProperty('--c1', color);
-  host.style.setProperty('--c2', glow || color);
+  const list = colors && colors.length ? colors : ['#9CA3AF'];
+  host.style.setProperty('--c1', list[0]);
+  host.style.setProperty('--g', `conic-gradient(from 0deg,${[...list, list[0]].join(',')})`);
   const wrap = host.shadowRoot.querySelector('.wrap');
   requestAnimationFrame(() => wrap.classList.add('on'));
   clearTimeout(window.__cdyFrameTimer);
@@ -322,7 +290,7 @@ export function showFrame(args) {
 // The agent's pointer: glides to (x, y), then shows a click ripple if asked.
 // Resolves once it has arrived, so the real click lands after the pointer does.
 export function moveCursor(args) {
-  const { x, y, color, label, click } = args;
+  const { x, y, color, colors, label, click } = args;
   let host = document.getElementById('codedy-browser-cursor');
   if (!host) {
     host = document.createElement('div');
@@ -336,9 +304,10 @@ export function moveCursor(args) {
         will-change:transform;opacity:1}
       .cur.hide{opacity:0}
       svg{display:block;filter:drop-shadow(0 2px 4px rgba(0,0,0,.35))}
-      .tag{position:absolute;left:18px;top:20px;padding:3px 8px;border-radius:999px;color:#fff;
-        font:600 11px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;white-space:nowrap;
-        box-shadow:0 2px 8px rgba(0,0,0,.25)}
+      .tag{position:absolute;left:18px;top:21px;padding:4px 10px;border-radius:999px;color:#fff;
+        font:650 11px/1.2 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;white-space:nowrap;
+        letter-spacing:.01em;text-shadow:0 1px 1px rgba(0,0,0,.25);
+        box-shadow:0 3px 12px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.25)}
       .ripple{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;
         border:2px solid var(--c);animation:ripple .55s ease-out forwards}
       @keyframes ripple{from{transform:var(--at) scale(.2);opacity:1}to{transform:var(--at) scale(1.4);opacity:0}}
@@ -362,7 +331,8 @@ export function moveCursor(args) {
   host.style.setProperty('--c', color);
   const tag = root.querySelector('.tag');
   tag.textContent = label || '';
-  tag.style.background = color;
+  tag.style.background = colors && colors.length > 1
+    ? `linear-gradient(100deg,${colors.slice(0, 3).join(',')})` : color;
   tag.style.display = label ? '' : 'none';
   cur.classList.remove('hide');
   cur.style.transform = `translate(${x}px,${y}px)`;

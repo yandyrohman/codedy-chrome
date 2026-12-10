@@ -26,16 +26,21 @@ function shortPath(p) {
 function render() {
   const s = state;
   const hub = $('hub');
-  hub.className = 'hub ' + (s.hubState === 'connected' ? 'ok' : s.hubState === 'offline' ? 'bad' : '');
-  hub.textContent = s.paused ? 'Paused: agents are refused'
-    : s.hubState === 'connected' ? 'Connected to Codedy'
+  const ok = s.hubState === 'connected';
+  hub.className = 'hub ' + (s.paused ? 'paused' : ok ? 'ok' : s.hubState === 'offline' ? 'bad' : '');
+  $('hub-text').textContent = s.paused ? 'Paused: agents are refused'
+    : ok ? 'Connected to Codedy'
       : s.hubState === 'connecting' ? 'Connecting to Codedy…' : 'Codedy hub is not running';
   $('pause').checked = s.paused;
+
+  const count = $('count');
+  count.hidden = !s.sessions.length;
+  count.textContent = s.sessions.length;
 
   const list = $('agents');
   list.replaceChildren();
   const empty = $('agents-empty');
-  if (s.hubState !== 'connected') {
+  if (!ok) {
     empty.hidden = false;
     empty.innerHTML = 'The hub starts when a CLI in Codedy loads the <code>codedy-browser</code> tools. ' +
       'Open Claude Code, Codex, Antigravity or OpenCode in Codedy, then check with <code>codedy-browser status</code>.';
@@ -49,25 +54,31 @@ function render() {
   const tpl = $('agent-tpl');
   for (const a of s.sessions) {
     const li = tpl.content.firstElementChild.cloneNode(true);
+    const colors = a.style.colors || [a.style.color];
     li.style.setProperty('--agent-color', a.style.color);
+    li.style.setProperty('--grad', [...colors, colors[0]].join(','));
+    li.querySelector('.letter').textContent = (a.style.short || a.cli_name || '?')[0].toUpperCase();
     li.querySelector('.cli').textContent = a.cli_name;
-    li.querySelector('.name').textContent = a.name;
-    const email = li.querySelector('.email');
-    email.textContent = a.email && a.email !== a.name ? a.email : '';
+    const name = li.querySelector('.name');
+    name.textContent = a.name;
+    name.title = a.email && a.email !== a.name ? `${a.name} · ${a.email}` : a.name;
     const account = a.account && a.account !== 'default' ? `account ${a.account}` : 'default account';
-    li.querySelector('.where').textContent = `${shortPath(a.cwd)} · ${account}`;
+    const where = li.querySelector('.where');
+    where.textContent = `${shortPath(a.cwd)} · ${account}`;
+    where.title = `${a.cwd || ''} · ${account}`;
     const st = li.querySelector('.state');
+    const text = li.querySelector('.state-text');
     if (a.blocked) {
-      st.textContent = 'Blocked: its calls are refused';
-      st.className = 'state blocked';
+      text.textContent = 'Blocked: its calls are refused';
+      st.classList.add('blocked');
     } else if (a.busy) {
-      st.textContent = `Working: ${a.busy}`;
-      st.className = 'state working';
+      text.textContent = a.busy;
+      st.classList.add('working');
       li.classList.add('busy');
     } else if (a.last) {
-      st.textContent = `Last: ${a.last.summary}, ${ago(a.last.t)}${a.last.ok === false ? ' (failed)' : ''}`;
+      text.textContent = `${a.last.summary} · ${ago(a.last.t)}${a.last.ok === false ? ' · failed' : ''}`;
     } else {
-      st.textContent = `Connected ${ago(a.since * 1000)}, no browser calls yet`;
+      text.textContent = `Connected ${ago(a.since * 1000)} · no browser calls yet`;
     }
     const show = li.querySelector('[data-act="show"]');
     show.disabled = a.tabId == null;
@@ -85,24 +96,28 @@ function render() {
   $('activity-empty').hidden = s.activity.length > 0;
   for (const e of s.activity) {
     const li = document.createElement('li');
-    const style = (s.sessions.find((x) => x.key === e.session) || {}).style;
-    li.style.setProperty('--agent-color', style?.color || '#b4a9c7');
+    const color = e.color || (s.sessions.find((x) => x.key === e.session) || {}).style?.color || '#a89dbb';
+    li.style.setProperty('--agent-color', color);
     if (e.ok === false) li.className = 'fail';
-    const time = document.createElement('time');
-    time.textContent = new Date(e.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const bar = document.createElement('span');
+    bar.className = 'bar';
     const what = document.createElement('span');
     what.className = 'what';
     const did = document.createElement('span');
+    did.className = 'did';
     did.textContent = `${e.summary}${e.error ? `: ${e.error}` : ''}`;
     const by = document.createElement('span');
     by.className = 'by';
-    by.textContent = `${e.cli_name} · ${e.name}`;
+    const cli = document.createElement('b');
+    cli.textContent = e.cli_name;
+    const time = new Date(e.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    by.append(`${time} · `, cli, ` · ${e.name}`);
     what.append(did, by);
     what.title = `${e.cli_name} · ${e.name}\n${e.summary}${e.error ? `\n${e.error}` : ''}`;
     const ms = document.createElement('span');
     ms.className = 'ms';
-    ms.textContent = e.ok === null ? '…' : `${e.ms} ms`;
-    li.append(time, what, ms);
+    ms.textContent = e.ok === null ? '…' : e.ms >= 1000 ? `${(e.ms / 1000).toFixed(1)} s` : `${e.ms} ms`;
+    li.append(bar, what, ms);
     act.appendChild(li);
   }
 }

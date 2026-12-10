@@ -7,11 +7,12 @@ const HUB_URL = `ws://127.0.0.1:${PORT}`;
 const VERSION = chrome.runtime.getManifest().version;
 
 export const CLI_STYLE = {
-  claude: { short: 'Claude', color: '#D97757', glow: '#F4B98E', group: 'orange' },
-  codex: { short: 'Codex', color: '#5B8DEF', glow: '#8EE3F5', group: 'blue' },
-  gemini: { short: 'Antigravity', color: '#A78BFA', glow: '#F0A6E0', group: 'purple' },
-  opencode: { short: 'OpenCode', color: '#34C79A', glow: '#C6F27A', group: 'green' },
-  unknown: { short: 'Agent', color: '#9CA3AF', glow: '#E5E7EB', group: 'grey' },
+  // colors: the gradient that spins around the tab and fills the popup's avatars
+  claude: { short: 'Claude', color: '#D97757', colors: ['#D97757', '#F4B98E', '#C15F3C', '#FFD7B8'], group: 'orange' },
+  codex: { short: 'Codex', color: '#5B8DEF', colors: ['#5B8DEF', '#8EE3F5', '#7C6CF2', '#E6F0FF'], group: 'blue' },
+  gemini: { short: 'Antigravity', color: '#A78BFA', colors: ['#4796E3', '#9177C7', '#CA6673', '#E8A33D'], group: 'purple' },
+  opencode: { short: 'OpenCode', color: '#34C79A', colors: ['#34C79A', '#C6F27A', '#2DB8C9', '#EAFFD0'], group: 'green' },
+  unknown: { short: 'Agent', color: '#9CA3AF', colors: ['#9CA3AF', '#E5E7EB', '#6B7280'], group: 'grey' },
 };
 const styleOf = (cli) => CLI_STYLE[cli] || CLI_STYLE.unknown;
 
@@ -173,6 +174,7 @@ async function runCall({ session, tool, args }) {
   const started = Date.now();
   const entry = {
     t: started, session: sid, cli: info.cli, cli_name: info.cli_name, name: info.name,
+    color: styleOf(info.cli).color,
     tool, summary: summarize(tool, args), ok: null, ms: 0,
   };
   if (!TOOLS[tool]) return fail(entry, `Unknown tool ${tool}.`);
@@ -366,18 +368,16 @@ async function ready_(sid, info) {
   return tabId;
 }
 
-async function pill(tabId, info, action) {
-  const st = styleOf(info.cli);
-  await evaluate(tabId, page.showFrame, { color: st.color, glow: st.glow }).catch(() => {});
-  await evaluate(tabId, page.showPill, {
-    label: `${info.cli_name} · ${info.name}`, color: st.color, action,
-  }).catch(() => {});
+// Light up the tab's frame: the user sees which tab an agent is working in
+async function pill(tabId, info) {
+  await evaluate(tabId, page.showFrame, { colors: styleOf(info.cli).colors }).catch(() => {});
 }
 
 // Glide the agent's pointer to (x, y) before the real mouse event, so the user sees where it acts
 async function pointTo(tabId, info, p, click = false) {
   await evaluate(tabId, page.moveCursor, {
-    x: p.x, y: p.y, click, color: styleOf(info.cli).color, label: styleOf(info.cli).short,
+    x: p.x, y: p.y, click, color: styleOf(info.cli).color, colors: styleOf(info.cli).colors,
+    label: `Codedy ${styleOf(info.cli).short}`,
   }).catch(() => {});
 }
 
@@ -628,9 +628,9 @@ const TOOLS = {
 
   async screenshot(sid, info, { full_page }) {
     const tabId = await ready_(sid, info);
-    // Screenshots show the page, not our pill, frame or pointer
+    // Screenshots show the page, not our frame or pointer
     const pillShown = (on) => evaluate(tabId, (v) => {
-      for (const id of ['pill', 'frame', 'cursor']) {
+      for (const id of ['frame', 'cursor']) {
         const el = document.getElementById(`codedy-browser-${id}`);
         if (el) el.style.visibility = v ? '' : 'hidden';
       }

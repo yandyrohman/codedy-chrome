@@ -7,24 +7,27 @@
 </head>
 <body>
   <header>
-    <img src="icons/48.png" width="28" height="28" alt="">
+    <div class="logo"><img src="icons/48.png" width="26" height="26" alt=""></div>
     <div class="title">
       <h1>Codedy Browser</h1>
-      <p id="hub" class="hub">Connecting…</p>
+      <p id="hub" class="hub"><span class="dot"></span><span id="hub-text">Connecting…</span></p>
     </div>
-    <label class="switch" title="Refuse every call until you switch it back on">
-      <input type="checkbox" id="pause">
+    <label class="toggle" title="Refuse every call until you switch it back on">
       <span>Pause</span>
+      <input type="checkbox" id="pause" role="switch">
+      <span class="track" aria-hidden="true"><span class="knob"></span></span>
     </label>
   </header>
 
   <section>
-    <h2>Using this browser</h2>
+    <div class="row">
+      <h2>Agents <span id="count" class="count" hidden></span></h2>
+    </div>
     <ul id="agents" class="agents"></ul>
     <div id="agents-empty" class="empty" hidden></div>
   </section>
 
-  <section>
+  <section class="log">
     <div class="row">
       <h2>Activity</h2>
       <button id="clear" class="link" type="button">Clear</button>
@@ -35,17 +38,16 @@
 
   <template id="agent-tpl">
     <li class="agent">
-      <div class="who">
-        <span class="cli"></span>
-        <span class="name"></span>
-        <span class="email"></span>
+      <div class="avatar"><span class="spin"></span><span class="letter"></span></div>
+      <div class="body">
+        <div class="name"></div>
+        <div class="meta"><span class="cli"></span><span class="where"></span></div>
+        <div class="state"><span class="eq" aria-hidden="true"><i></i><i></i><i></i></span><span class="state-text"></span></div>
       </div>
-      <div class="where"></div>
-      <div class="state"></div>
       <div class="actions">
         <button type="button" data-act="show">Show tab</button>
         <button type="button" data-act="block">Block</button>
-        <button type="button" data-act="disconnect">Disconnect</button>
+        <button type="button" data-act="disconnect" class="danger">Disconnect</button>
       </div>
     </li>
   </template>
