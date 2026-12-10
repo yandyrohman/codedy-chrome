@@ -240,7 +240,7 @@ export function hasText(text) {
 }
 
 // A glowing frame around the viewport while an agent works in the tab: the CLI's colours
-// spin around the edge and the glow pulses on a double beat. It fades after a few quiet
+// drift slowly around the edge and the glow breathes in and out. It fades after a few quiet
 // seconds and comes back with the next action.
 export function showFrame(args) {
   const { colors } = args;
@@ -259,15 +259,15 @@ export function showFrame(args) {
         -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
         -webkit-mask-composite:xor;mask-composite:exclude}
       .spin{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;
-        margin:-100vmax 0 0 -100vmax;background:var(--g);animation:spin 3.2s linear infinite}
+        margin:-100vmax 0 0 -100vmax;background:var(--g);animation:spin 7s linear infinite}
       .edge{--w:2px}
-      .halo{position:absolute;inset:0;filter:blur(7px);animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite}
+      .halo{position:absolute;inset:0;filter:blur(7px);animation:breathe 4s ease-in-out infinite}
       .halo .ring{--w:6px}
-      .halo .spin{animation-duration:3.2s}
-      .tint{position:absolute;inset:0;animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite;
+      .halo .spin{animation-duration:7s}
+      .tint{position:absolute;inset:0;animation:breathe 4s ease-in-out infinite;
         box-shadow:inset 0 0 36px 0 color-mix(in srgb,var(--c1) 14%,transparent)}
       @keyframes spin{to{transform:rotate(1turn)}}
-      @keyframes beat{0%{opacity:.35}10%{opacity:1}28%{opacity:.5}40%{opacity:.95}70%,100%{opacity:.35}}
+      @keyframes breathe{0%,100%{opacity:.45}50%{opacity:1}}
       @media (prefers-reduced-motion:reduce){.spin,.halo,.tint{animation:none}}`;
     const wrap = document.createElement('div');
     wrap.className = 'wrap';
