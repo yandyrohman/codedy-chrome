@@ -276,3 +276,108 @@ export function showPill(args) {
   window.__cdyPillTimer = setTimeout(() => pill.classList.add('hide'), 4000);
   return true;
 }
+
+// A glowing gradient frame around the viewport while an agent works in the tab.
+// It fades out after a few quiet seconds and comes back with the next action.
+export function showFrame(args) {
+  const { color, glow } = args;
+  let host = document.getElementById('codedy-browser-frame');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'codedy-browser-frame';
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host{all:initial}
+      .wrap{position:fixed;inset:0;opacity:0;transition:opacity .5s ease}
+      .wrap.on{opacity:1}
+      .ring{position:absolute;inset:0;padding:3px;
+        background:linear-gradient(115deg,var(--c1),var(--c2),var(--c1),var(--c2),var(--c1));
+        background-size:300% 300%;animation:flow 6s linear infinite;
+        -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+        -webkit-mask-composite:xor;mask-composite:exclude}
+      .glow{position:absolute;inset:0;
+        box-shadow:inset 0 0 22px 2px color-mix(in srgb,var(--c1) 55%,transparent),
+                   inset 0 0 60px 6px color-mix(in srgb,var(--c2) 22%,transparent);
+        animation:breathe 2.6s ease-in-out infinite}
+      @keyframes flow{from{background-position:0% 50%}to{background-position:300% 50%}}
+      @keyframes breathe{0%,100%{opacity:.65}50%{opacity:1}}
+      @media (prefers-reduced-motion:reduce){.ring,.glow{animation:none}}`;
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    wrap.innerHTML = '<div class="glow"></div><div class="ring"></div>';
+    root.append(style, wrap);
+    (document.body || document.documentElement).appendChild(host);
+  }
+  host.style.setProperty('--c1', color);
+  host.style.setProperty('--c2', glow || color);
+  const wrap = host.shadowRoot.querySelector('.wrap');
+  requestAnimationFrame(() => wrap.classList.add('on'));
+  clearTimeout(window.__cdyFrameTimer);
+  window.__cdyFrameTimer = setTimeout(() => wrap.classList.remove('on'), 8000);
+  return true;
+}
+
+// The agent's pointer: glides to (x, y), then shows a click ripple if asked.
+// Resolves once it has arrived, so the real click lands after the pointer does.
+export function moveCursor(args) {
+  const { x, y, color, label, click } = args;
+  let host = document.getElementById('codedy-browser-cursor');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'codedy-browser-cursor';
+    host.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;';
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host{all:initial}
+      .cur{position:fixed;left:0;top:0;transition:transform .55s cubic-bezier(.22,.8,.26,1),opacity .4s;
+        will-change:transform;opacity:1}
+      .cur.hide{opacity:0}
+      svg{display:block;filter:drop-shadow(0 2px 4px rgba(0,0,0,.35))}
+      .tag{position:absolute;left:18px;top:20px;padding:3px 8px;border-radius:999px;color:#fff;
+        font:600 11px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;white-space:nowrap;
+        box-shadow:0 2px 8px rgba(0,0,0,.25)}
+      .ripple{position:fixed;left:0;top:0;width:36px;height:36px;margin:-18px 0 0 -18px;border-radius:50%;
+        border:2px solid var(--c);animation:ripple .55s ease-out forwards}
+      @keyframes ripple{from{transform:var(--at) scale(.2);opacity:1}to{transform:var(--at) scale(1.4);opacity:0}}
+      @media (prefers-reduced-motion:reduce){.cur{transition:opacity .2s}}`;
+    const cur = document.createElement('div');
+    cur.className = 'cur';
+    cur.innerHTML = `<svg width="22" height="24" viewBox="0 0 22 24" aria-hidden="true">
+      <path d="M2 1.5 L2 19.5 L7 15 L10.3 22.3 L13.6 20.8 L10.4 13.7 L17 13.3 Z"
+        fill="var(--c)" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <span class="tag"></span>`;
+    root.append(style, cur);
+    (document.body || document.documentElement).appendChild(host);
+    const start = window.__cdyCursorAt || { x: innerWidth / 2, y: innerHeight / 2 };
+    cur.style.transition = 'none';
+    cur.style.transform = `translate(${start.x}px,${start.y}px)`;
+    cur.getBoundingClientRect();
+    cur.style.transition = '';
+  }
+  const root = host.shadowRoot;
+  const cur = root.querySelector('.cur');
+  host.style.setProperty('--c', color);
+  const tag = root.querySelector('.tag');
+  tag.textContent = label || '';
+  tag.style.background = color;
+  tag.style.display = label ? '' : 'none';
+  cur.classList.remove('hide');
+  cur.style.transform = `translate(${x}px,${y}px)`;
+  window.__cdyCursorAt = { x, y };
+  clearTimeout(window.__cdyCursorTimer);
+  window.__cdyCursorTimer = setTimeout(() => cur.classList.add('hide'), 8000);
+  return new Promise((resolve) => setTimeout(() => {
+    if (click) {
+      const r = document.createElement('div');
+      r.className = 'ripple';
+      r.style.setProperty('--at', `translate(${x}px,${y}px)`);
+      r.style.transform = `translate(${x}px,${y}px)`;
+      root.appendChild(r);
+      setTimeout(() => r.remove(), 700);
+    }
+    resolve(true);
+  }, 560));
+}

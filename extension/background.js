@@ -7,11 +7,11 @@ const HUB_URL = `ws://127.0.0.1:${PORT}`;
 const VERSION = chrome.runtime.getManifest().version;
 
 export const CLI_STYLE = {
-  claude: { short: 'Claude', color: '#D97757', group: 'orange' },
-  codex: { short: 'Codex', color: '#5B8DEF', group: 'blue' },
-  gemini: { short: 'Antigravity', color: '#A78BFA', group: 'purple' },
-  opencode: { short: 'OpenCode', color: '#34C79A', group: 'green' },
-  unknown: { short: 'Agent', color: '#9CA3AF', group: 'grey' },
+  claude: { short: 'Claude', color: '#D97757', glow: '#F4B98E', group: 'orange' },
+  codex: { short: 'Codex', color: '#5B8DEF', glow: '#8EE3F5', group: 'blue' },
+  gemini: { short: 'Antigravity', color: '#A78BFA', glow: '#F0A6E0', group: 'purple' },
+  opencode: { short: 'OpenCode', color: '#34C79A', glow: '#C6F27A', group: 'green' },
+  unknown: { short: 'Agent', color: '#9CA3AF', glow: '#E5E7EB', group: 'grey' },
 };
 const styleOf = (cli) => CLI_STYLE[cli] || CLI_STYLE.unknown;
 
@@ -367,8 +367,17 @@ async function ready_(sid, info) {
 }
 
 async function pill(tabId, info, action) {
+  const st = styleOf(info.cli);
+  await evaluate(tabId, page.showFrame, { color: st.color, glow: st.glow }).catch(() => {});
   await evaluate(tabId, page.showPill, {
-    label: `${info.cli_name} · ${info.name}`, color: styleOf(info.cli).color, action,
+    label: `${info.cli_name} · ${info.name}`, color: st.color, action,
+  }).catch(() => {});
+}
+
+// Glide the agent's pointer to (x, y) before the real mouse event, so the user sees where it acts
+async function pointTo(tabId, info, p, click = false) {
+  await evaluate(tabId, page.moveCursor, {
+    x: p.x, y: p.y, click, color: styleOf(info.cli).color, label: styleOf(info.cli).short,
   }).catch(() => {});
 }
 
@@ -554,7 +563,7 @@ const TOOLS = {
     const tabId = await ready_(sid, info);
     const p = await evaluate(tabId, page.locate, args);
     await pill(tabId, info, `clicking ${args.ref || args.selector}`);
-    await sleep(60);
+    await pointTo(tabId, info, p, true);
     await mouseClick(tabId, p.x, p.y, BUTTONS[args.button] || 'left', args.double ? 2 : 1);
     await settle(tabId);
     return `Clicked ${args.ref || args.selector} (${p.tag}). ${await pageLine(tabId)}`;
@@ -563,6 +572,8 @@ const TOOLS = {
   async hover(sid, info, args) {
     const tabId = await ready_(sid, info);
     const p = await evaluate(tabId, page.locate, args);
+    await pill(tabId, info, `hovering ${args.ref || args.selector}`);
+    await pointTo(tabId, info, p);
     await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
     await sleep(200);
     return `Mouse is over ${args.ref || args.selector}.`;
@@ -572,6 +583,8 @@ const TOOLS = {
     const tabId = await ready_(sid, info);
     const clear = args.clear !== false;
     await pill(tabId, info, `typing into ${args.ref || args.selector}`);
+    const at = await evaluate(tabId, page.locate, { ref: args.ref, selector: args.selector }).catch(() => null);
+    if (at) await pointTo(tabId, info, at, true);
     await evaluate(tabId, page.focusForTyping, { ref: args.ref, selector: args.selector, clear });
     const text = args.text ?? '';
     if (text) await cdp(tabId, 'Input.insertText', { text });
@@ -615,9 +628,12 @@ const TOOLS = {
 
   async screenshot(sid, info, { full_page }) {
     const tabId = await ready_(sid, info);
+    // Screenshots show the page, not our pill, frame or pointer
     const pillShown = (on) => evaluate(tabId, (v) => {
-      const el = document.getElementById('codedy-browser-pill');
-      if (el) el.style.visibility = v ? '' : 'hidden';
+      for (const id of ['pill', 'frame', 'cursor']) {
+        const el = document.getElementById(`codedy-browser-${id}`);
+        if (el) el.style.visibility = v ? '' : 'hidden';
+      }
     }, on).catch(() => {});
     await pillShown(false);
     const shot = await screenshot(tabId, !!full_page).finally(() => pillShown(true));
