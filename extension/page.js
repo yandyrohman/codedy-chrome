@@ -260,14 +260,14 @@ export function showFrame(args) {
         -webkit-mask-composite:xor;mask-composite:exclude}
       .spin{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;
         margin:-100vmax 0 0 -100vmax;background:var(--g);animation:spin 7s linear infinite}
-      .edge{--w:2px}
-      .halo{position:absolute;inset:0;filter:blur(7px);animation:breathe 4s ease-in-out infinite}
-      .halo .ring{--w:6px}
+      .edge{--w:4px}
+      .halo{position:absolute;inset:0;filter:blur(10px);animation:breathe 4s ease-in-out infinite}
+      .halo .ring{--w:14px}
       .halo .spin{animation-duration:7s}
       .tint{position:absolute;inset:0;animation:breathe 4s ease-in-out infinite;
-        box-shadow:inset 0 0 36px 0 color-mix(in srgb,var(--c1) 14%,transparent)}
+        box-shadow:inset 0 0 60px 4px color-mix(in srgb,var(--c1) 22%,transparent)}
       @keyframes spin{to{transform:rotate(1turn)}}
-      @keyframes breathe{0%,100%{opacity:.45}50%{opacity:1}}
+      @keyframes breathe{0%,100%{opacity:.6}50%{opacity:1}}
       @media (prefers-reduced-motion:reduce){.spin,.halo,.tint{animation:none}}`;
     const wrap = document.createElement('div');
     wrap.className = 'wrap';
