@@ -260,12 +260,12 @@ export function showFrame(args) {
         -webkit-mask-composite:xor;mask-composite:exclude}
       .spin{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;
         margin:-100vmax 0 0 -100vmax;background:var(--g);animation:spin 3.2s linear infinite}
-      .edge{--w:3px}
-      .halo{filter:blur(14px);animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite}
-      .halo .ring{--w:16px}
+      .edge{--w:2px}
+      .halo{position:absolute;inset:0;filter:blur(7px);animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite}
+      .halo .ring{--w:6px}
       .halo .spin{animation-duration:3.2s}
       .tint{position:absolute;inset:0;animation:beat 1.5s cubic-bezier(.3,0,.2,1) infinite;
-        box-shadow:inset 0 0 90px 10px color-mix(in srgb,var(--c1) 18%,transparent)}
+        box-shadow:inset 0 0 36px 0 color-mix(in srgb,var(--c1) 14%,transparent)}
       @keyframes spin{to{transform:rotate(1turn)}}
       @keyframes beat{0%{opacity:.35}10%{opacity:1}28%{opacity:.5}40%{opacity:.95}70%,100%{opacity:.35}}
       @media (prefers-reduced-motion:reduce){.spin,.halo,.tint{animation:none}}`;
